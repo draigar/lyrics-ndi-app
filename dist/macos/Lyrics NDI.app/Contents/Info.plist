@@ -14,9 +14,17 @@
   <string>0.1.0</string>
   <key>CFBundleExecutable</key>
   <string>lyrics-ndi</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Lyrics NDI uses the local network to advertise and stream video over NDI.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_ndi._tcp</string>
+  </array>
 </dict>
 </plist>

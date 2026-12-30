@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::fs;
 use std::io::{self, Read};
 use std::time::Duration;
@@ -83,7 +85,23 @@ fn run_sort_cmd(file: &str, chars: usize, chords: bool, numbered_output: bool) -
     Ok(())
 }
 
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+fn attach_parent_console_if_cli() {
+    if std::env::args_os().len() > 1 {
+        unsafe extern "system" {
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    attach_parent_console_if_cli();
+
     let cli = Cli::parse();
 
     let result = match cli.command {

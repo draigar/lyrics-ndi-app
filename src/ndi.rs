@@ -11,7 +11,7 @@ use crate::renderer::{FRAME_HEIGHT, FRAME_WIDTH, FrameRenderer, RenderSettings};
 use crate::sorter::Card;
 
 pub const DEFAULT_SENDER_NAME: &str = "Worship Lower Third";
-pub const DEFAULT_SENDER_GROUP: &str = "Worship";
+pub const DEFAULT_SENDER_GROUP: &str = "Public";
 
 const NDI_FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
 const NDI_FRAME_FORMAT_PROGRESSIVE: c_int = 1;
@@ -179,6 +179,16 @@ pub fn candidate_library_paths() -> Vec<String> {
             paths.push(dir.join("Processing.NDI.Lib.x64.dylib").display().to_string());
             paths.push(dir.join("libndi.dylib").display().to_string());
             paths.push(dir.join("libndi_advanced.dylib").display().to_string());
+            if let Some(frameworks) = dir.parent().map(|p| p.join("Frameworks")) {
+                paths.push(frameworks.join("libNDI.dylib").display().to_string());
+                paths.push(frameworks.join("libndi.dylib").display().to_string());
+                paths.push(
+                    frameworks
+                        .join("libndi_advanced.dylib")
+                        .display()
+                        .to_string(),
+                );
+            }
         }
         paths.push("libNDI.dylib".into());
         paths.push("Processing.NDI.Lib.x64.dylib".into());
@@ -448,7 +458,6 @@ impl NdiApi {
                             };
                             results.push((name, url));
                         }
-                        break;
                     }
                 }
             }
@@ -779,6 +788,11 @@ mod tests {
         if matches!(sender.status(), NdiStatus::Active { .. }) {
             thread::sleep(Duration::from_millis(150));
         }
+    }
+
+    #[test]
+    fn default_sender_group_is_public() {
+        assert_eq!(DEFAULT_SENDER_GROUP, "Public");
     }
 
     #[test]

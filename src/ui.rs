@@ -10,7 +10,7 @@ use crate::icons;
 use crate::ndi::{NdiSender, NdiStatus};
 use crate::renderer::{BackgroundMode, FRAME_WIDTH, FrameRenderer, RenderSettings, TextAlign};
 use crate::search::{SongMatch, search_songs};
-use crate::sorter::{Card, SortSettings, sort_lyrics_with_fit};
+use crate::sorter::{Card, SortSettings, TextCase, sort_lyrics_with_fit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputTab {
@@ -257,6 +257,21 @@ impl LyricsApp {
                     && self.text_align != align
                 {
                     self.text_align = align;
+                    sort_changed = true;
+                }
+            }
+
+            ui.separator();
+            for (text_case, icon, tip) in [
+                (TextCase::Original, &hi::TEXT_FONT, "Original capitalization"),
+                (TextCase::Uppercase, &hi::TEXT_ALL_CAPS, "ALL CAPS"),
+                (TextCase::Lowercase, &hi::CASE_LOWER, "lowercase"),
+            ] {
+                if icons::icon_toggle(ui, self.sort_settings.text_case == text_case, icon, tip)
+                    .clicked()
+                    && self.sort_settings.text_case != text_case
+                {
+                    self.sort_settings.text_case = text_case;
                     sort_changed = true;
                 }
             }
@@ -820,12 +835,21 @@ impl eframe::App for LyricsApp {
     }
 }
 
+fn app_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
 /// Launch the egui native window.
 pub fn run_gui(initial_lyrics: Option<String>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
             .with_min_inner_size([820.0, 520.0])
+            .with_icon(app_icon())
             .with_title("Worship Lower Third — Lyrics NDI"),
         ..Default::default()
     };

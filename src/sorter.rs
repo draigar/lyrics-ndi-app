@@ -40,6 +40,26 @@ pub struct Card {
     pub lines: Vec<String>,
 }
 
+/// Letter-case transform applied to lyric lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextCase {
+    #[default]
+    Original,
+    Uppercase,
+    Lowercase,
+}
+
+impl TextCase {
+    /// Apply this capitalization mode to a lyric string.
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            Self::Original => text.to_string(),
+            Self::Uppercase => text.to_uppercase(),
+            Self::Lowercase => text.to_lowercase(),
+        }
+    }
+}
+
 /// Configuration knobs for lyric normalization, parsing, and card chunking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortSettings {
@@ -50,6 +70,7 @@ pub struct SortSettings {
     pub drop_duplicates: bool,
     pub drop_header: bool,
     pub strip_chords: bool,
+    pub text_case: TextCase,
 }
 
 impl Default for SortSettings {
@@ -62,6 +83,7 @@ impl Default for SortSettings {
             drop_duplicates: true,
             drop_header: true,
             strip_chords: false,
+            text_case: TextCase::Original,
         }
     }
 }
@@ -216,7 +238,7 @@ pub fn parse_song(raw: &str, settings: &SortSettings) -> Song {
             line
         };
 
-        current_lines.push(processed);
+        current_lines.push(settings.text_case.apply(&processed));
     }
     flush_block(&mut blocks, &mut current_header, &mut current_lines);
 
@@ -609,6 +631,47 @@ mod tests {
                     lines: vec!["line".into(), "Tail word".into()],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn text_case_transforms_lines_without_altering_section_labels() {
+        let input = "Verse 1\nAmazing Grace, How Sweet\nThe Sound";
+
+        let upper = sort_lyrics(
+            input,
+            &SortSettings {
+                text_case: TextCase::Uppercase,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            upper,
+            vec![Card {
+                label: Some("Verse 1".into()),
+                lines: vec![
+                    "AMAZING GRACE, HOW SWEET".into(),
+                    "THE SOUND".into(),
+                ],
+            }]
+        );
+
+        let lower = sort_lyrics(
+            input,
+            &SortSettings {
+                text_case: TextCase::Lowercase,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            lower,
+            vec![Card {
+                label: Some("Verse 1".into()),
+                lines: vec![
+                    "amazing grace, how sweet".into(),
+                    "the sound".into(),
+                ],
+            }]
         );
     }
 }
