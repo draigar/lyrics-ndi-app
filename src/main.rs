@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use lyrics_ndi::exporter;
 use lyrics_ndi::ndi::{DEFAULT_SENDER_GROUP, DEFAULT_SENDER_NAME, NdiApi, NdiSender, NdiStatus};
 use lyrics_ndi::renderer::{FrameRenderer, RenderSettings};
-use lyrics_ndi::sorter::{Card, SortSettings, sort_lyrics};
+use lyrics_ndi::sorter::{Card, SortSettings, StyledCard, sort_lyrics};
 use lyrics_ndi::ui;
 
 #[derive(Parser, Debug)]
@@ -124,8 +124,8 @@ fn main() {
                 buf.len(),
                 renderer.font_source()
             );
-            let sender = NdiSender::start(settings);
-            sender.update(Some(sample), settings);
+            let sender = NdiSender::start(settings.clone());
+            sender.update(Some(StyledCard::plain(sample)), settings);
             println!("Status: {}", sender.status().summary());
             println!("Tally live: {}", sender.tally());
             if matches!(sender.status(), NdiStatus::Active { .. }) {

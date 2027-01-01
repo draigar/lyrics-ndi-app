@@ -1,7 +1,9 @@
 pub mod exporter;
+pub mod fonts;
 pub mod icons;
 pub mod ndi;
 pub mod renderer;
 pub mod search;
 pub mod sorter;
+pub mod style;
 pub mod ui;

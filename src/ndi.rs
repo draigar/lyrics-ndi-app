@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 
 use crate::renderer::{FRAME_HEIGHT, FRAME_WIDTH, FrameRenderer, RenderSettings};
-use crate::sorter::Card;
+use crate::sorter::StyledCard;
 
 pub const DEFAULT_SENDER_NAME: &str = "Worship Lower Third";
 pub const DEFAULT_SENDER_GROUP: &str = "Public";
@@ -477,7 +477,7 @@ impl NdiApi {
 }
 
 struct SharedState {
-    card: Option<Card>,
+    card: Option<StyledCard>,
     render_settings: RenderSettings,
     dirty: bool,
     stop: bool,
@@ -606,7 +606,7 @@ impl NdiSender {
     }
 
     /// Push a new active card or render settings; wakes the sender thread immediately.
-    pub fn update(&self, card: Option<Card>, render_settings: RenderSettings) {
+    pub fn update(&self, card: Option<StyledCard>, render_settings: RenderSettings) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut state) = lock.lock()
             && (state.card != card || state.render_settings != render_settings)
@@ -703,7 +703,7 @@ fn run_sender_loop(
             let stop = state.stop;
             let dirty = state.dirty;
             state.dirty = false;
-            (state.card.clone(), state.render_settings, dirty, stop)
+            (state.card.clone(), state.render_settings.clone(), dirty, stop)
         };
 
         if should_stop {
@@ -711,7 +711,7 @@ fn run_sender_loop(
         }
 
         if needs_redraw {
-            renderer.render_card(card_snapshot.as_ref(), &settings_snapshot, &mut frame_buf);
+            renderer.render_styled_card(card_snapshot.as_ref(), &settings_snapshot, &mut frame_buf);
         }
 
         // Synthesized 100ns timecode since sender creation.
@@ -779,10 +779,10 @@ mod tests {
             }
         }
         sender.update(
-            Some(Card {
+            Some(StyledCard::plain(crate::sorter::Card {
                 label: Some("Verse 1".into()),
                 lines: vec!["Test card".into()],
-            }),
+            })),
             RenderSettings::default(),
         );
         if matches!(sender.status(), NdiStatus::Active { .. }) {

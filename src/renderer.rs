@@ -3,10 +3,19 @@ use std::path::PathBuf;
 
 use fontdue::{Font, FontSettings, Metrics};
 
-use crate::sorter::Card;
+use crate::fonts::{FontCatalog, FontFaceData};
+use crate::sorter::{Card, StyledCard, wrap_styled_line_with_fit};
+use crate::style::{CharStyle, SizingMode};
 
 pub const FRAME_WIDTH: usize = 1920;
 pub const FRAME_HEIGHT: usize = 1080;
+
+pub const MIN_FONT_SIZE: f32 = 12.0;
+pub const MAX_FONT_SIZE: f32 = 120.0;
+pub const AUTO_CARD_MIN_SIZE: f32 = 24.0;
+pub const AUTO_CARD_MAX_SIZE: f32 = 76.0;
+pub const UNIFORM_SONG_MIN_SIZE: f32 = 24.0;
+pub const UNIFORM_SONG_MAX_SIZE: f32 = 68.0;
 
 /// Background mode for the 1920x1080 NDI BGRA frame, switchable live at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -29,13 +38,15 @@ pub enum TextAlign {
     Right,
 }
 
-/// Visual configuration for rendering a `Card` into a 1920x1080 BGRA frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Visual configuration for rendering a `Card` / `StyledCard` into a 1920x1080 BGRA frame.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderSettings {
     pub background: BackgroundMode,
     pub margin_left: u32,
     pub margin_bottom: u32,
     pub font_size: f32,
+    pub sizing_mode: SizingMode,
+    pub font_family: String,
     pub text_color: [u8; 3],
     pub align: TextAlign,
     pub max_width_pct: f32,
@@ -48,6 +59,8 @@ impl Default for RenderSettings {
             margin_left: 96,
             margin_bottom: 72,
             font_size: 48.0,
+            sizing_mode: SizingMode::Custom,
+            font_family: String::new(),
             text_color: [255, 255, 255],
             align: TextAlign::Left,
             max_width_pct: 90.0,
@@ -55,36 +68,102 @@ impl Default for RenderSettings {
     }
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct GlyphKey {
     ch: char,
     size_tenths: u32,
+    variant: u8,
 }
 
 struct CachedGlyph {
-    metrics: Metrics,
+    width: usize,
+    height: usize,
+    xmin: i32,
+    ymin: i32,
+    advance_width: f32,
     bitmap: Vec<u8>,
 }
 
-/// Small glyph atlas backed by `fontdue` (or a tiny built-in fallback if no TTF is present).
+/// Glyph atlas and rasterizer supporting system font families, native/synthetic bold & italic,
+/// underline, strikethrough, and automatic sizing modes.
 pub struct FrameRenderer {
-    font: Option<Font>,
+    loaded_family: String,
     font_source: String,
+    regular: Option<Font>,
+    bold: Option<Font>,
+    italic: Option<Font>,
+    bold_italic: Option<Font>,
     atlas: HashMap<GlyphKey, CachedGlyph>,
 }
 
 impl FrameRenderer {
     pub fn new() -> Self {
-        let (font, font_source) = load_system_font();
-        Self {
-            font,
-            font_source,
+        let catalog = FontCatalog::global();
+        let default_family = catalog.default_family();
+        let mut renderer = Self {
+            loaded_family: String::new(),
+            font_source: String::new(),
+            regular: None,
+            bold: None,
+            italic: None,
+            bold_italic: None,
             atlas: HashMap::new(),
-        }
+        };
+        renderer.set_font_family(&default_family);
+        renderer
     }
 
     pub fn font_source(&self) -> &str {
         &self.font_source
+    }
+
+    pub fn loaded_family(&self) -> &str {
+        &self.loaded_family
+    }
+
+    pub fn has_native_bold(&self) -> bool {
+        self.bold.is_some()
+    }
+
+    pub fn has_native_italic(&self) -> bool {
+        self.italic.is_some()
+    }
+
+    /// Switch the active font family (loading Regular, Bold, Italic, BoldItalic faces if available).
+    pub fn set_font_family(&mut self, family: &str) {
+        let target = if family.trim().is_empty() {
+            FontCatalog::global().default_family()
+        } else {
+            family.to_string()
+        };
+
+        if self.loaded_family == target && self.regular.is_some() {
+            return;
+        }
+
+        if let Some(set) = FontCatalog::global().resolve_family(&target)
+            && let Some(reg) = parse_fontdue_face(&set.regular)
+        {
+            self.regular = Some(reg);
+            self.bold = set.bold.as_ref().and_then(parse_fontdue_face);
+            self.italic = set.italic.as_ref().and_then(parse_fontdue_face);
+            self.bold_italic = set.bold_italic.as_ref().and_then(parse_fontdue_face);
+            self.loaded_family = set.family;
+            self.font_source = format!("system:{}", self.loaded_family);
+            self.atlas.clear();
+            return;
+        }
+
+        if self.regular.is_none() {
+            let (fallback, src) = load_fallback_font();
+            self.regular = fallback;
+            self.bold = None;
+            self.italic = None;
+            self.bold_italic = None;
+            self.loaded_family = target;
+            self.font_source = src;
+            self.atlas.clear();
+        }
     }
 
     /// Compute the effective maximum text line width in pixels for the 1920px frame,
@@ -106,35 +185,148 @@ impl FrameRenderer {
         }
     }
 
-    /// Measure a single line's rendered advance width in pixels using the cached glyph atlas.
+    /// Measure a single plain line's rendered advance width in pixels.
     pub fn measure_text_px(&mut self, text: &str, font_size: f32) -> f32 {
-        self.measure_line_width(text, font_size)
+        self.measure_styled_line_width(text, &[], font_size)
+    }
+
+    /// Measure a styled line's rendered advance width in pixels (accounting for bold characters).
+    pub fn measure_styled_text_px(
+        &mut self,
+        text: &str,
+        styles: &[CharStyle],
+        font_size: f32,
+    ) -> f32 {
+        self.measure_styled_line_width(text, styles, font_size)
+    }
+
+    /// Resolve the actual pixel font size to use for `card` given `settings.sizing_mode`.
+    pub fn resolve_font_size_for_card(
+        &mut self,
+        card: &StyledCard,
+        settings: &RenderSettings,
+    ) -> f32 {
+        self.set_font_family(&settings.font_family);
+        match settings.sizing_mode {
+            SizingMode::Custom => settings.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
+            SizingMode::AutoCard => self.fit_font_size_for_lines(
+                &card.card.lines,
+                &card.line_styles,
+                settings,
+                AUTO_CARD_MIN_SIZE,
+                AUTO_CARD_MAX_SIZE,
+            ),
+            SizingMode::UniformSong => settings.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
+        }
+    }
+
+    /// Compute one uniform font size across all cards in a song so every line fits cleanly
+    /// without resizing between slides.
+    pub fn compute_uniform_song_font_size(
+        &mut self,
+        cards: &[StyledCard],
+        settings: &RenderSettings,
+    ) -> f32 {
+        self.set_font_family(&settings.font_family);
+        if cards.is_empty() {
+            return UNIFORM_SONG_MAX_SIZE;
+        }
+        let mut best = UNIFORM_SONG_MAX_SIZE;
+        for card in cards {
+            let card_fit = self.fit_font_size_for_lines(
+                &card.card.lines,
+                &card.line_styles,
+                settings,
+                UNIFORM_SONG_MIN_SIZE,
+                UNIFORM_SONG_MAX_SIZE,
+            );
+            best = best.min(card_fit);
+        }
+        best
+    }
+
+    fn fit_font_size_for_lines(
+        &mut self,
+        lines: &[String],
+        line_styles: &[Vec<CharStyle>],
+        settings: &RenderSettings,
+        min_px: f32,
+        max_px: f32,
+    ) -> f32 {
+        if lines.is_empty() {
+            return max_px;
+        }
+        let max_w = Self::effective_max_width_px(settings) as f32;
+        let max_h = (FRAME_HEIGHT as f32 - settings.margin_bottom as f32 - 48.0).clamp(160.0, 360.0);
+
+        let mut lo = min_px;
+        let mut hi = max_px;
+        let mut best = min_px;
+
+        for _ in 0..14 {
+            let mid = ((lo + hi) * 0.5).floor();
+            let total_h = (lines.len() as f32) * (mid * 1.28);
+            let fits_width = lines.iter().enumerate().all(|(idx, line)| {
+                let styles = line_styles.get(idx).map_or(&[][..], Vec::as_slice);
+                self.measure_styled_line_width(line, styles, mid) <= max_w
+            });
+            if fits_width && total_h <= max_h {
+                best = mid;
+                lo = mid + 1.0;
+            } else {
+                hi = mid - 1.0;
+            }
+        }
+        best.clamp(min_px, max_px)
     }
 
     /// Wrap each line of `card` to fit within `effective_max_width_px(settings)`.
     pub fn layout_card_lines(&mut self, card: &Card, settings: &RenderSettings) -> Vec<String> {
+        let styled = StyledCard::plain(card.clone());
+        self.layout_styled_card_lines(&styled, settings)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    /// Wrap each styled line of `card` to fit within `effective_max_width_px(settings)` at the
+    /// resolved font size.
+    pub fn layout_styled_card_lines(
+        &mut self,
+        card: &StyledCard,
+        settings: &RenderSettings,
+    ) -> Vec<(String, Vec<CharStyle>)> {
         let max_w = Self::effective_max_width_px(settings) as f32;
-        let font_size = settings.font_size.clamp(16.0, 120.0);
-        card.lines
+        let font_size = self.resolve_font_size_for_card(card, settings);
+        card.card
+            .lines
             .iter()
-            .flat_map(|line| {
-                crate::sorter::wrap_line_with_fit(line, |candidate| {
-                    self.measure_text_px(candidate, font_size) <= max_w
+            .enumerate()
+            .flat_map(|(idx, line)| {
+                let styles = card.line_styles.get(idx).map_or(&[][..], Vec::as_slice);
+                wrap_styled_line_with_fit(line, styles, |candidate, cand_styles| {
+                    self.measure_styled_line_width(candidate, cand_styles, font_size) <= max_w
                 })
             })
             .collect()
     }
 
-    /// Render a card into a 1920x1080 BGRA buffer (`len == FRAME_WIDTH * FRAME_HEIGHT * 4`).
-    ///
-    /// Alpha format decision:
-    /// `NDIlib_FourCC_type_BGRA` expects **straight (un-premultiplied) alpha** `[B, G, R, A]`.
-    /// Writing premultiplied RGB into a straight-alpha NDI frame causes receivers (vMix/OBS) to
-    /// multiply by alpha a second time, producing dark halos on anti-aliased glyph edges.
-    /// We therefore composite in linear/premultiplied space during rasterization and un-premultiply
-    /// back to straight `[B, G, R, A]` before storing each pixel. On a fully transparent backdrop
-    /// (`Alpha` mode), glyph edge pixels keep pure `text_color` RGB with `A = glyph_coverage`.
+    /// Render a plain `Card` into a 1920x1080 BGRA buffer.
     pub fn render_card(&mut self, card: Option<&Card>, settings: &RenderSettings, buf: &mut Vec<u8>) {
+        let styled = card.map(|c| StyledCard::plain(c.clone()));
+        self.render_styled_card(styled.as_ref(), settings, buf);
+    }
+
+    /// Render a `StyledCard` (with Bold, Italic, Underline, Strikethrough, selected system font,
+    /// and sizing mode) into a 1920x1080 straight-alpha BGRA buffer.
+    pub fn render_styled_card(
+        &mut self,
+        card: Option<&StyledCard>,
+        settings: &RenderSettings,
+        buf: &mut Vec<u8>,
+    ) {
+        self.set_font_family(&settings.font_family);
+
         let needed = FRAME_WIDTH * FRAME_HEIGHT * 4;
         if buf.len() != needed {
             buf.resize(needed, 0);
@@ -160,13 +352,13 @@ impl FrameRenderer {
         let Some(card) = card else {
             return;
         };
-        if card.lines.is_empty() {
+        if card.card.lines.is_empty() {
             return;
         }
 
-        let font_size = settings.font_size.clamp(16.0, 120.0);
+        let font_size = self.resolve_font_size_for_card(card, settings);
         let line_height = (font_size * 1.28).round() as i32;
-        let lines = self.layout_card_lines(card, settings);
+        let lines = self.layout_styled_card_lines(card, settings);
         if lines.is_empty() {
             return;
         }
@@ -174,7 +366,10 @@ impl FrameRenderer {
         // Measure line widths to place aligned text and optional Solid backing box.
         let line_widths: Vec<i32> = lines
             .iter()
-            .map(|l| self.measure_line_width(l, font_size).ceil() as i32)
+            .map(|(text, styles)| {
+                self.measure_styled_line_width(text, styles, font_size)
+                    .ceil() as i32
+            })
             .collect();
         let max_line_w = line_widths.iter().copied().max().unwrap_or(0);
 
@@ -210,8 +405,8 @@ impl FrameRenderer {
             fill_rect_straight(buf, box_x0, box_y0, box_x1, box_y1, color, box_alpha);
         }
 
-        // Rasterize each line's glyphs. Labels are internal only and never rendered.
-        for (idx, line) in lines.iter().enumerate() {
+        // Rasterize each line's glyphs and decorations.
+        for (idx, (line, styles)) in lines.iter().enumerate() {
             let baseline_y = first_baseline + (idx as i32) * line_height;
             let line_w = line_widths[idx];
             let start_x = match settings.align {
@@ -219,12 +414,21 @@ impl FrameRenderer {
                 TextAlign::Center => center_x - line_w / 2,
                 TextAlign::Right => right_x - line_w,
             };
-            self.draw_line(buf, line, start_x, baseline_y, font_size, settings.text_color);
+            self.draw_styled_line(
+                buf,
+                line,
+                styles,
+                start_x,
+                baseline_y,
+                font_size,
+                ascent,
+                settings.text_color,
+            );
         }
     }
 
     fn font_ascent(&self, font_size: f32) -> i32 {
-        if let Some(font) = &self.font
+        if let Some(font) = &self.regular
             && let Some(lm) = font.horizontal_line_metrics(font_size)
         {
             return lm.ascent.ceil() as i32;
@@ -233,7 +437,7 @@ impl FrameRenderer {
     }
 
     fn font_descent(&self, font_size: f32) -> i32 {
-        if let Some(font) = &self.font
+        if let Some(font) = &self.regular
             && let Some(lm) = font.horizontal_line_metrics(font_size)
         {
             return (-lm.descent).ceil().max(0.0) as i32;
@@ -241,62 +445,122 @@ impl FrameRenderer {
         (font_size * 0.22).ceil() as i32
     }
 
-    fn get_or_rasterize(&mut self, ch: char, font_size: f32) -> Option<&CachedGlyph> {
-        let font = self.font.as_ref()?;
+    fn get_or_rasterize(
+        &mut self,
+        ch: char,
+        font_size: f32,
+        bold: bool,
+        italic: bool,
+    ) -> Option<&CachedGlyph> {
+        self.regular.as_ref()?;
         let size_tenths = (font_size * 10.0).round() as u32;
-        let key = GlyphKey { ch, size_tenths };
+        let variant = ((bold as u8) << 1) | (italic as u8);
+        let key = GlyphKey {
+            ch,
+            size_tenths,
+            variant,
+        };
+
         if !self.atlas.contains_key(&key) {
+            let (font, synth_bold, synth_italic) = match (bold, italic) {
+                (false, false) => (self.regular.as_ref()?, false, false),
+                (true, false) => match &self.bold {
+                    Some(f) => (f, false, false),
+                    None => (self.regular.as_ref()?, true, false),
+                },
+                (false, true) => match &self.italic {
+                    Some(f) => (f, false, false),
+                    None => (self.regular.as_ref()?, false, true),
+                },
+                (true, true) => match &self.bold_italic {
+                    Some(f) => (f, false, false),
+                    None => match (&self.bold, &self.italic) {
+                        (Some(f), None) => (f, false, true),
+                        (None, Some(f)) => (f, true, false),
+                        _ => (self.regular.as_ref()?, true, true),
+                    },
+                },
+            };
+
             let (metrics, bitmap) = font.rasterize(ch, font_size);
-            self.atlas.insert(key.clone(), CachedGlyph { metrics, bitmap });
+            let cached = build_cached_glyph(metrics, bitmap, font_size, synth_bold, synth_italic);
+            self.atlas.insert(key, cached);
         }
         self.atlas.get(&key)
     }
 
-    fn measure_line_width(&mut self, line: &str, font_size: f32) -> f32 {
-        if self.font.is_none() {
+    fn measure_styled_line_width(
+        &mut self,
+        line: &str,
+        styles: &[CharStyle],
+        font_size: f32,
+    ) -> f32 {
+        if self.regular.is_none() {
             return (line.chars().count() as f32) * (font_size * 0.6);
         }
         let mut pen_x = 0.0f32;
-        for ch in line.chars() {
-            if let Some(glyph) = self.get_or_rasterize(ch, font_size) {
-                pen_x += glyph.metrics.advance_width;
+        for (idx, ch) in line.chars().enumerate() {
+            let st = styles.get(idx).copied().unwrap_or_default();
+            if let Some(glyph) = self.get_or_rasterize(ch, font_size, st.bold, st.italic) {
+                pen_x += glyph.advance_width;
             }
         }
         pen_x
     }
 
-    fn draw_line(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_styled_line(
         &mut self,
         buf: &mut [u8],
         line: &str,
+        styles: &[CharStyle],
         start_x: i32,
         baseline_y: i32,
         font_size: f32,
+        ascent: i32,
         rgb: [u8; 3],
     ) {
-        if self.font.is_none() {
+        if self.regular.is_none() {
             return;
         }
         let mut pen_x = start_x as f32;
-        for ch in line.chars() {
-            let Some(glyph) = self.get_or_rasterize(ch, font_size) else {
+        let mut underline_start: Option<f32> = None;
+        let mut strike_start: Option<f32> = None;
+        let mut underline_spans: Vec<(i32, i32)> = Vec::new();
+        let mut strike_spans: Vec<(i32, i32)> = Vec::new();
+
+        for (idx, ch) in line.chars().enumerate() {
+            let st = styles.get(idx).copied().unwrap_or_default();
+
+            if st.underline {
+                underline_start.get_or_insert(pen_x);
+            } else if let Some(sx) = underline_start.take() {
+                underline_spans.push((sx.round() as i32, pen_x.round() as i32));
+            }
+
+            if st.strikethrough {
+                strike_start.get_or_insert(pen_x);
+            } else if let Some(sx) = strike_start.take() {
+                strike_spans.push((sx.round() as i32, pen_x.round() as i32));
+            }
+
+            let Some(glyph) = self.get_or_rasterize(ch, font_size, st.bold, st.italic) else {
                 continue;
             };
-            let m = glyph.metrics;
-            let gx0 = pen_x.round() as i32 + m.xmin;
-            let gy0 = baseline_y - m.ymin - m.height as i32;
+            let gx0 = pen_x.round() as i32 + glyph.xmin;
+            let gy0 = baseline_y - glyph.ymin - glyph.height as i32;
 
-            for row in 0..m.height {
+            for row in 0..glyph.height {
                 let py = gy0 + row as i32;
                 if py < 0 || py >= FRAME_HEIGHT as i32 {
                     continue;
                 }
-                for col in 0..m.width {
+                for col in 0..glyph.width {
                     let px = gx0 + col as i32;
                     if px < 0 || px >= FRAME_WIDTH as i32 {
                         continue;
                     }
-                    let cov = glyph.bitmap[row * m.width + col];
+                    let cov = glyph.bitmap[row * glyph.width + col];
                     if cov == 0 {
                         continue;
                     }
@@ -304,7 +568,46 @@ impl FrameRenderer {
                     blend_straight_pixel(&mut buf[offset..offset + 4], rgb, cov);
                 }
             }
-            pen_x += m.advance_width;
+            pen_x += glyph.advance_width;
+        }
+
+        if let Some(sx) = underline_start.take() {
+            underline_spans.push((sx.round() as i32, pen_x.round() as i32));
+        }
+        if let Some(sx) = strike_start.take() {
+            strike_spans.push((sx.round() as i32, pen_x.round() as i32));
+        }
+
+        let thickness = (font_size * 0.055).round().max(2.0) as i32;
+        if !underline_spans.is_empty() {
+            let uy0 = (baseline_y + (font_size * 0.12).round() as i32).max(0);
+            let uy1 = (uy0 + thickness).min(FRAME_HEIGHT as i32);
+            for (x0, x1) in underline_spans {
+                fill_rect_straight(
+                    buf,
+                    x0.max(0),
+                    uy0,
+                    x1.min(FRAME_WIDTH as i32),
+                    uy1,
+                    rgb,
+                    255,
+                );
+            }
+        }
+        if !strike_spans.is_empty() {
+            let sy0 = (baseline_y - (ascent as f32 * 0.34).round() as i32).max(0);
+            let sy1 = (sy0 + thickness).min(FRAME_HEIGHT as i32);
+            for (x0, x1) in strike_spans {
+                fill_rect_straight(
+                    buf,
+                    x0.max(0),
+                    sy0,
+                    x1.min(FRAME_WIDTH as i32),
+                    sy1,
+                    rgb,
+                    255,
+                );
+            }
         }
     }
 }
@@ -313,6 +616,95 @@ impl Default for FrameRenderer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn build_cached_glyph(
+    metrics: Metrics,
+    bitmap: Vec<u8>,
+    font_size: f32,
+    synth_bold: bool,
+    synth_italic: bool,
+) -> CachedGlyph {
+    let mut width = metrics.width;
+    let height = metrics.height;
+    let mut xmin = metrics.xmin;
+    let ymin = metrics.ymin;
+    let mut advance_width = metrics.advance_width;
+    let mut out_bitmap = bitmap;
+
+    if synth_bold && width > 0 && height > 0 {
+        let extra = (font_size * 0.045).round().clamp(1.0, 4.0) as usize;
+        let new_w = width + extra;
+        let mut bold_buf = vec![0u8; new_w * height];
+        for row in 0..height {
+            for col in 0..width {
+                let cov = out_bitmap[row * width + col];
+                if cov == 0 {
+                    continue;
+                }
+                for dx in 0..=extra {
+                    let dst = &mut bold_buf[row * new_w + col + dx];
+                    if cov > *dst {
+                        *dst = cov;
+                    }
+                }
+            }
+        }
+        width = new_w;
+        out_bitmap = bold_buf;
+        advance_width += extra as f32 * 0.65;
+    }
+
+    if synth_italic && width > 0 && height > 0 {
+        const SHEAR: f32 = 0.21;
+        let mut min_dx = i32::MAX;
+        let mut max_dx = i32::MIN;
+        for row in 0..height {
+            let y_above_baseline = (ymin + height as i32 - 1) - row as i32;
+            let dx = (y_above_baseline as f32 * SHEAR).round() as i32;
+            min_dx = min_dx.min(dx);
+            max_dx = max_dx.max(dx);
+        }
+        let span = (max_dx - min_dx).max(0) as usize;
+        let new_w = width + span;
+        let mut italic_buf = vec![0u8; new_w * height];
+        for row in 0..height {
+            let y_above_baseline = (ymin + height as i32 - 1) - row as i32;
+            let dx = ((y_above_baseline as f32 * SHEAR).round() as i32 - min_dx) as usize;
+            for col in 0..width {
+                let cov = out_bitmap[row * width + col];
+                if cov > 0 {
+                    let dst = &mut italic_buf[row * new_w + col + dx];
+                    if cov > *dst {
+                        *dst = cov;
+                    }
+                }
+            }
+        }
+        xmin += min_dx;
+        width = new_w;
+        out_bitmap = italic_buf;
+    }
+
+    CachedGlyph {
+        width,
+        height,
+        xmin,
+        ymin,
+        advance_width,
+        bitmap: out_bitmap,
+    }
+}
+
+fn parse_fontdue_face(face: &FontFaceData) -> Option<Font> {
+    Font::from_bytes(
+        face.bytes.as_ref().as_slice(),
+        FontSettings {
+            collection_index: face.index,
+            ..FontSettings::default()
+        },
+    )
+    .ok()
 }
 
 fn fill_rect_straight(
@@ -386,7 +778,7 @@ fn blend_straight_pixel(dst: &mut [u8], src_rgb: [u8; 3], src_a: u8) {
     dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
-fn load_system_font() -> (Option<Font>, String) {
+fn load_fallback_font() -> (Option<Font>, String) {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -436,7 +828,6 @@ mod tests {
     #[test]
     fn straight_alpha_blending_avoids_dark_halos() {
         let mut px = [0, 0, 0, 0];
-        // Half-coverage white glyph onto transparent background must remain pure white RGB with alpha=128.
         blend_straight_pixel(&mut px, [255, 255, 255], 128);
         assert_eq!(px, [255, 255, 255, 128]);
     }
@@ -491,9 +882,7 @@ mod tests {
             },
             &mut buf,
         );
-        // Top-left corner stays transparent.
         assert_eq!(&buf[0..4], &[0, 0, 0, 0]);
-        // Bottom-left margin area inside the box has non-zero alpha.
         let sample_y = FRAME_HEIGHT - 80;
         let sample_x = 96;
         let off = (sample_y * FRAME_WIDTH + sample_x) * 4;
@@ -505,30 +894,28 @@ mod tests {
         let base = RenderSettings::default();
         assert_eq!(base.max_width_pct, 90.0);
         assert_eq!(base.align, TextAlign::Left);
-        // 90% of 1920 = 1728 (<= 1920 - 96 = 1824)
         assert_eq!(FrameRenderer::effective_max_width_px(&base), 1728);
         assert_eq!(
             FrameRenderer::effective_max_width_px(&RenderSettings {
                 align: TextAlign::Center,
-                ..base
+                ..base.clone()
             }),
             1728
         );
         assert_eq!(
             FrameRenderer::effective_max_width_px(&RenderSettings {
                 align: TextAlign::Right,
-                ..base
+                ..base.clone()
             }),
             1728
         );
         assert_eq!(
             FrameRenderer::effective_max_width_px(&RenderSettings {
                 max_width_pct: 50.0,
-                ..base
+                ..base.clone()
             }),
             960
         );
-        // Left alignment clamps to remaining frame space when margin is large.
         assert_eq!(
             FrameRenderer::effective_max_width_px(&RenderSettings {
                 margin_left: 500,
@@ -543,7 +930,7 @@ mod tests {
     #[test]
     fn alignment_positions_pixels_left_center_and_right() {
         let mut renderer = FrameRenderer::new();
-        if renderer.font.is_none() {
+        if renderer.regular.is_none() {
             return;
         }
         let mut buf = Vec::new();
@@ -635,5 +1022,59 @@ mod tests {
         };
         let wrapped_90 = renderer.layout_card_lines(&card_120, &RenderSettings::default());
         assert!(wrapped_90.len() >= 2, "120-char line should wrap at 90% width");
+    }
+
+    #[test]
+    fn auto_card_and_uniform_song_sizing_compute_expected_bounds() {
+        let mut renderer = FrameRenderer::new();
+        if renderer.regular.is_none() {
+            return;
+        }
+        let short = StyledCard::plain(Card {
+            label: None,
+            lines: vec!["Holy".into()],
+        });
+        let long = StyledCard::plain(Card {
+            label: None,
+            lines: vec!["How great is our God sing with me how great is our God all will see".into()],
+        });
+        let auto_settings = RenderSettings {
+            sizing_mode: SizingMode::AutoCard,
+            ..Default::default()
+        };
+        let short_px = renderer.resolve_font_size_for_card(&short, &auto_settings);
+        let long_px = renderer.resolve_font_size_for_card(&long, &auto_settings);
+        assert!(short_px > long_px, "short={short_px} should exceed long={long_px}");
+
+        let uniform_px = renderer.compute_uniform_song_font_size(&[short, long], &auto_settings);
+        assert!(uniform_px <= UNIFORM_SONG_MAX_SIZE);
+        assert!(uniform_px >= UNIFORM_SONG_MIN_SIZE);
+    }
+
+    #[test]
+    fn styled_underline_and_strikethrough_draw_visible_pixels() {
+        let mut renderer = FrameRenderer::new();
+        if renderer.regular.is_none() {
+            return;
+        }
+        let text = "Grace";
+        let card = StyledCard {
+            card: Card {
+                label: None,
+                lines: vec![text.into()],
+            },
+            line_styles: vec![vec![
+                CharStyle {
+                    bold: true,
+                    italic: true,
+                    underline: true,
+                    strikethrough: true,
+                };
+                text.len()
+            ]],
+        };
+        let mut buf = Vec::new();
+        renderer.render_styled_card(Some(&card), &RenderSettings::default(), &mut buf);
+        assert!(buf.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
     }
 }

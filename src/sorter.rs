@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_width::UnicodeWidthStr;
 
+use crate::style::CharStyle;
+
 /// A single normalized line of lyric text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
@@ -38,6 +40,24 @@ pub struct Song {
 pub struct Card {
     pub label: Option<String>,
     pub lines: Vec<String>,
+}
+
+/// A renderable lower-third card paired with per-character visual styles for each line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledCard {
+    pub card: Card,
+    pub line_styles: Vec<Vec<CharStyle>>,
+}
+
+impl StyledCard {
+    pub fn plain(card: Card) -> Self {
+        let line_styles = card
+            .lines
+            .iter()
+            .map(|l| vec![CharStyle::normal(); l.chars().count()])
+            .collect();
+        Self { card, line_styles }
+    }
 }
 
 /// Letter-case transform applied to lyric lines.
@@ -468,6 +488,454 @@ pub fn sort_lyrics(raw: &str, settings: &SortSettings) -> Vec<Card> {
     song_to_cards(&song, settings)
 }
 
+#[derive(Debug, Clone)]
+struct StyledLineData {
+    text: String,
+    styles: Vec<CharStyle>,
+}
+
+#[derive(Debug, Clone)]
+struct StyledRawBlock {
+    header: Option<ParsedHeader>,
+    lines: Vec<StyledLineData>,
+}
+
+fn normalize_styled_lines(raw: &str, char_styles: &[CharStyle]) -> Vec<StyledLineData> {
+    let mut result = Vec::new();
+    let mut cur_chars: Vec<(char, CharStyle)> = Vec::new();
+    let mut chars = raw.chars().enumerate().peekable();
+
+    let flush = |cur: &mut Vec<(char, CharStyle)>, out: &mut Vec<StyledLineData>| {
+        let start = cur.iter().position(|(c, _)| !c.is_whitespace());
+        let Some(start_idx) = start else {
+            cur.clear();
+            return out.push(StyledLineData {
+                text: String::new(),
+                styles: Vec::new(),
+            });
+        };
+        let end_idx = cur
+            .iter()
+            .rposition(|(c, _)| !c.is_whitespace())
+            .map_or(start_idx, |i| i + 1);
+        let mut text = String::with_capacity(end_idx - start_idx);
+        let mut styles = Vec::with_capacity(end_idx - start_idx);
+        for &(ch, st) in &cur[start_idx..end_idx] {
+            text.push(ch);
+            styles.push(st);
+        }
+        cur.clear();
+        out.push(StyledLineData { text, styles });
+    };
+
+    while let Some((idx, ch)) = chars.next() {
+        let st = char_styles.get(idx).copied().unwrap_or_default();
+        match ch {
+            '\r' => {
+                if let Some(&(_, '\n')) = chars.peek() {
+                    chars.next();
+                }
+                flush(&mut cur_chars, &mut result);
+            }
+            '\n' => {
+                flush(&mut cur_chars, &mut result);
+            }
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{2032}' => cur_chars.push(('\'', st)),
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{2033}' => cur_chars.push(('"', st)),
+            '\u{2013}' | '\u{2014}' => cur_chars.push(('-', st)),
+            '\u{00A0}' | '\u{202F}' | '\u{2007}' => cur_chars.push((' ', st)),
+            other => cur_chars.push((other, st)),
+        }
+    }
+    if !cur_chars.is_empty() || result.is_empty() {
+        flush(&mut cur_chars, &mut result);
+    }
+    result
+}
+
+fn strip_chords_from_styled_line(line: &str, styles: &[CharStyle]) -> StyledLineData {
+    let mut keep_byte = vec![true; line.len()];
+    for m in CHORD_BRACKET_RE.find_iter(line) {
+        for b in &mut keep_byte[m.start()..m.end()] {
+            *b = false;
+        }
+    }
+
+    let mut filtered: Vec<(char, CharStyle)> = Vec::with_capacity(styles.len());
+    let mut prev_space = false;
+    for (char_idx, (byte_idx, ch)) in line.char_indices().enumerate() {
+        if !keep_byte[byte_idx] {
+            continue;
+        }
+        let st = styles.get(char_idx).copied().unwrap_or_default();
+        if ch == ' ' {
+            if prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        filtered.push((ch, st));
+    }
+
+    let start = filtered
+        .iter()
+        .position(|(c, _)| !c.is_whitespace())
+        .unwrap_or(filtered.len());
+    let end = filtered
+        .iter()
+        .rposition(|(c, _)| !c.is_whitespace())
+        .map_or(start, |i| i + 1);
+
+    let mut text = String::new();
+    let mut out_styles = Vec::new();
+    for &(ch, st) in &filtered[start..end] {
+        text.push(ch);
+        out_styles.push(st);
+    }
+    StyledLineData {
+        text,
+        styles: out_styles,
+    }
+}
+
+fn apply_text_case_styled(line: StyledLineData, text_case: TextCase) -> StyledLineData {
+    match text_case {
+        TextCase::Original => line,
+        TextCase::Uppercase => {
+            let mut text = String::with_capacity(line.text.len());
+            let mut styles = Vec::with_capacity(line.styles.len());
+            for (idx, ch) in line.text.chars().enumerate() {
+                let st = line.styles.get(idx).copied().unwrap_or_default();
+                for uc in ch.to_uppercase() {
+                    text.push(uc);
+                    styles.push(st);
+                }
+            }
+            StyledLineData { text, styles }
+        }
+        TextCase::Lowercase => {
+            let mut text = String::with_capacity(line.text.len());
+            let mut styles = Vec::with_capacity(line.styles.len());
+            for (idx, ch) in line.text.chars().enumerate() {
+                let st = line.styles.get(idx).copied().unwrap_or_default();
+                for lc in ch.to_lowercase() {
+                    text.push(lc);
+                    styles.push(st);
+                }
+            }
+            StyledLineData { text, styles }
+        }
+    }
+}
+
+fn split_styled_words(line: &str, styles: &[CharStyle]) -> Vec<(String, Vec<CharStyle>)> {
+    let mut words = Vec::new();
+    let mut cur_text = String::new();
+    let mut cur_styles = Vec::new();
+    for (idx, ch) in line.chars().enumerate() {
+        let st = styles.get(idx).copied().unwrap_or_default();
+        if ch.is_whitespace() {
+            if !cur_text.is_empty() {
+                words.push((std::mem::take(&mut cur_text), std::mem::take(&mut cur_styles)));
+            }
+        } else {
+            cur_text.push(ch);
+            cur_styles.push(st);
+        }
+    }
+    if !cur_text.is_empty() {
+        words.push((cur_text, cur_styles));
+    }
+    words
+}
+
+/// Hard-wrap a single styled line at word boundaries so each output line satisfies `fits`.
+pub fn wrap_styled_line_with_fit<F>(
+    line: &str,
+    styles: &[CharStyle],
+    mut fits: F,
+) -> Vec<(String, Vec<CharStyle>)>
+where
+    F: FnMut(&str, &[CharStyle]) -> bool,
+{
+    let mut result = Vec::new();
+    let mut current_text = String::new();
+    let mut current_styles: Vec<CharStyle> = Vec::new();
+
+    for (word, word_styles) in split_styled_words(line, styles) {
+        if current_text.is_empty() {
+            current_text.push_str(&word);
+            current_styles.extend(word_styles);
+        } else {
+            let space_style = current_styles.last().copied().unwrap_or_default();
+            let mut candidate_text = String::with_capacity(current_text.len() + 1 + word.len());
+            candidate_text.push_str(&current_text);
+            candidate_text.push(' ');
+            candidate_text.push_str(&word);
+
+            let mut candidate_styles =
+                Vec::with_capacity(current_styles.len() + 1 + word_styles.len());
+            candidate_styles.extend_from_slice(&current_styles);
+            candidate_styles.push(space_style);
+            candidate_styles.extend_from_slice(&word_styles);
+
+            if fits(&candidate_text, &candidate_styles) {
+                current_text = candidate_text;
+                current_styles = candidate_styles;
+            } else {
+                result.push((
+                    std::mem::take(&mut current_text),
+                    std::mem::take(&mut current_styles),
+                ));
+                current_text.push_str(&word);
+                current_styles.extend(word_styles);
+            }
+        }
+    }
+
+    if !current_text.is_empty() {
+        result.push((current_text, current_styles));
+    }
+    result
+}
+
+/// Parse and sort raw lyrics paired with per-character styles into `StyledCard`s.
+pub fn sort_styled_lyrics_with_fit<F>(
+    raw: &str,
+    char_styles: &[CharStyle],
+    settings: &SortSettings,
+    mut fits: F,
+) -> Vec<StyledCard>
+where
+    F: FnMut(&str, &[CharStyle]) -> bool,
+{
+    let normalized = normalize_styled_lines(raw, char_styles);
+    let mut blocks: Vec<StyledRawBlock> = Vec::new();
+    let mut current_header: Option<ParsedHeader> = None;
+    let mut current_lines: Vec<StyledLineData> = Vec::new();
+
+    let flush_block = |blocks: &mut Vec<StyledRawBlock>,
+                       header: &mut Option<ParsedHeader>,
+                       lines: &mut Vec<StyledLineData>| {
+        if header.is_some() || !lines.is_empty() {
+            blocks.push(StyledRawBlock {
+                header: header.take(),
+                lines: std::mem::take(lines),
+            });
+        }
+    };
+
+    for line_data in normalized {
+        if line_data.text.is_empty() {
+            if !current_lines.is_empty() {
+                flush_block(&mut blocks, &mut current_header, &mut current_lines);
+            }
+            continue;
+        }
+
+        if let Some(hdr) = parse_section_header(&line_data.text) {
+            flush_block(&mut blocks, &mut current_header, &mut current_lines);
+            current_header = Some(hdr);
+            continue;
+        }
+
+        let processed = if settings.strip_chords {
+            let cleaned = strip_chords_from_styled_line(&line_data.text, &line_data.styles);
+            if cleaned.text.is_empty() {
+                continue;
+            }
+            cleaned
+        } else {
+            line_data
+        };
+
+        current_lines.push(apply_text_case_styled(processed, settings.text_case));
+    }
+    flush_block(&mut blocks, &mut current_header, &mut current_lines);
+
+    blocks.retain(|b| !b.lines.is_empty());
+
+    if settings.drop_header {
+        let is_meta = |b: &StyledRawBlock| {
+            b.header.is_none()
+                && b.lines
+                    .iter()
+                    .any(|l| METADATA_LINE_RE.is_match(&l.text))
+        };
+        while let Some(first) = blocks.first() {
+            if first.header.is_some() {
+                break;
+            }
+            if is_meta(first) {
+                blocks.remove(0);
+                continue;
+            }
+            if first.lines.len() <= 2 && blocks.get(1).is_some_and(is_meta) {
+                blocks.remove(0);
+                continue;
+            }
+            break;
+        }
+    }
+
+    if settings.drop_duplicates {
+        let mut deduped: Vec<StyledRawBlock> = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            if let Some(prev) = deduped.last()
+                && prev.lines.len() == block.lines.len()
+                && prev
+                    .lines
+                    .iter()
+                    .zip(block.lines.iter())
+                    .all(|(a, b)| a.text == b.text)
+            {
+                continue;
+            }
+            deduped.push(block);
+        }
+        blocks = deduped;
+    }
+
+    let lines_per_card = settings.lines_per_card.max(1);
+    let mut cards = Vec::new();
+
+    for block in blocks {
+        let wrapped_lines: Vec<(String, Vec<CharStyle>)> = if settings.preserve_breaks {
+            block
+                .lines
+                .iter()
+                .flat_map(|l| wrap_styled_line_with_fit(&l.text, &l.styles, &mut fits))
+                .collect()
+        } else {
+            let mut joined_text = String::new();
+            let mut joined_styles = Vec::new();
+            for (idx, l) in block.lines.iter().enumerate() {
+                if idx > 0 {
+                    let sp_style = joined_styles.last().copied().unwrap_or_default();
+                    joined_text.push(' ');
+                    joined_styles.push(sp_style);
+                }
+                joined_text.push_str(&l.text);
+                joined_styles.extend_from_slice(&l.styles);
+            }
+            wrap_styled_line_with_fit(&joined_text, &joined_styles, &mut fits)
+        };
+
+        if wrapped_lines.is_empty() {
+            continue;
+        }
+
+        let label = block.header.as_ref().map(|h| h.label.clone());
+        let repeat_count = if settings.expand_repeats {
+            block.header.map(|h| h.repeat).unwrap_or(1).max(1)
+        } else {
+            1
+        };
+
+        let mut stanza_cards: Vec<StyledCard> = wrapped_lines
+            .chunks(lines_per_card)
+            .map(|chunk| StyledCard {
+                card: Card {
+                    label: label.clone(),
+                    lines: chunk.iter().map(|(t, _)| t.clone()).collect(),
+                },
+                line_styles: chunk.iter().map(|(_, s)| s.clone()).collect(),
+            })
+            .collect();
+
+        fix_three_word_stubs_styled(&mut stanza_cards, &mut fits);
+
+        for _ in 0..repeat_count {
+            cards.extend(stanza_cards.iter().cloned());
+        }
+    }
+
+    cards
+}
+
+fn fix_three_word_stubs_styled<F>(cards: &mut Vec<StyledCard>, mut fits: F)
+where
+    F: FnMut(&str, &[CharStyle]) -> bool,
+{
+    let mut i = 0;
+    while i + 1 < cards.len() {
+        let pull_word: Option<(String, Vec<CharStyle>, String, Vec<CharStyle>)> = {
+            let Some(last_line) = cards[i].card.lines.last() else {
+                i += 1;
+                continue;
+            };
+            let last_styles = cards[i].line_styles.last().map_or(&[][..], Vec::as_slice);
+            let word_count = last_line.split_whitespace().count();
+            if !(1..=3).contains(&word_count) {
+                None
+            } else if let Some(next_first) = cards[i + 1].card.lines.first() {
+                let next_styles = cards[i + 1]
+                    .line_styles
+                    .first()
+                    .map_or(&[][..], Vec::as_slice);
+                let mut words = split_styled_words(next_first, next_styles);
+                if words.is_empty() {
+                    None
+                } else {
+                    let (first_word, first_styles) = words.remove(0);
+                    let space_style = last_styles.last().copied().unwrap_or_default();
+                    let candidate_text = format!("{last_line} {first_word}");
+                    let mut candidate_styles =
+                        Vec::with_capacity(last_styles.len() + 1 + first_styles.len());
+                    candidate_styles.extend_from_slice(last_styles);
+                    candidate_styles.push(space_style);
+                    candidate_styles.extend_from_slice(&first_styles);
+
+                    if fits(&candidate_text, &candidate_styles) {
+                        let mut rem_text = String::new();
+                        let mut rem_styles = Vec::new();
+                        for (idx, (w, ws)) in words.into_iter().enumerate() {
+                            if idx > 0 {
+                                let sp = rem_styles.last().copied().unwrap_or_default();
+                                rem_text.push(' ');
+                                rem_styles.push(sp);
+                            }
+                            rem_text.push_str(&w);
+                            rem_styles.extend(ws);
+                        }
+                        Some((first_word, first_styles, rem_text, rem_styles))
+                    } else {
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((first_word, first_styles, rem_text, rem_styles)) = pull_word {
+            if let Some(last_line) = cards[i].card.lines.last_mut() {
+                last_line.push(' ');
+                last_line.push_str(&first_word);
+            }
+            if let Some(last_st) = cards[i].line_styles.last_mut() {
+                let sp = last_st.last().copied().unwrap_or_default();
+                last_st.push(sp);
+                last_st.extend(first_styles);
+            }
+
+            if rem_text.is_empty() {
+                cards[i + 1].card.lines.remove(0);
+                cards[i + 1].line_styles.remove(0);
+                if cards[i + 1].card.lines.is_empty() {
+                    cards.remove(i + 1);
+                }
+            } else {
+                cards[i + 1].card.lines[0] = rem_text;
+                cards[i + 1].line_styles[0] = rem_styles;
+            }
+        }
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +1141,42 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    #[test]
+    fn sort_styled_lyrics_preserves_char_styles_across_chords_case_and_stubs() {
+        let input = "Verse 1\n[G]Amazing grace how sweet the sound\nThat saved a\nwretch like me";
+        let mut styles = vec![CharStyle::normal(); input.chars().count()];
+        // Mark "grace" bold and "wretch" underlined+italic
+        let grace_start = input.find("grace").unwrap();
+        for st in &mut styles[grace_start..grace_start + 5] {
+            st.bold = true;
+        }
+        let wretch_start = input.find("wretch").unwrap();
+        for st in &mut styles[wretch_start..wretch_start + 6] {
+            st.italic = true;
+            st.underline = true;
+        }
+
+        let settings = SortSettings {
+            strip_chords: true,
+            text_case: TextCase::Uppercase,
+            ..Default::default()
+        };
+        let cards = sort_styled_lyrics_with_fit(input, &styles, &settings, |s, _| s.width() <= 44);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(
+            cards[0].card.lines,
+            vec![
+                "AMAZING GRACE HOW SWEET THE SOUND",
+                "THAT SAVED A WRETCH",
+            ]
+        );
+        // "GRACE" starts at char index 8 on line 0
+        assert!(cards[0].line_styles[0][8..13].iter().all(|s| s.bold));
+        assert!(!cards[0].line_styles[0][0].bold);
+        // "WRETCH" was pulled from card 1 onto card 0 line 1 (starts at char index 13)
+        assert!(cards[0].line_styles[1][13..19].iter().all(|s| s.italic && s.underline));
+        assert_eq!(cards[1].card.lines, vec!["LIKE ME"]);
     }
 }
