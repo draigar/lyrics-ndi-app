@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// Per-character visual text attributes for both editor, preview, and NDI output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub struct CharStyle {
     pub bold: bool,
     pub italic: bool,
@@ -49,7 +51,7 @@ pub struct StyleRun {
 }
 
 /// Sizing strategy for NDI lower-third and preview text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SizingMode {
     /// Explicit numeric font size in frame pixels (12..=120).
     #[default]

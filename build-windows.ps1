@@ -8,15 +8,16 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 $CargoToml = Get-Content (Join-Path $ScriptDir "Cargo.toml") -Raw
-$Version = if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.1.0" }
-$AppName = "lyrics-ndi"
+$Version = if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.2.0" }
+$AppName = "beacon"
+$DisplayName = "Beacon"
 
 $DistWin = Join-Path $ScriptDir "dist\windows"
-$StageDir = Join-Path $DistWin "LyricsNDI-Installer"
+$StageDir = Join-Path $DistWin "Beacon-Installer"
 if (Test-Path $StageDir) { Remove-Item -Path $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $DistWin, $StageDir | Out-Null
 
-Write-Host "==> Building $AppName v$Version for Windows (GUI subsystem + embedded icon)..." -ForegroundColor Cyan
+Write-Host "==> Building $DisplayName v$Version for Windows (GUI subsystem + embedded icon)..." -ForegroundColor Cyan
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed." }
 
@@ -28,8 +29,8 @@ Copy-Item -Path $ExeSrc -Destination (Join-Path $StageDir "$AppName.exe") -Force
 Copy-Item -Path (Join-Path $ScriptDir "assets\icon.ico") -Destination (Join-Path $StageDir "icon.ico") -Force
 Copy-Item -Path (Join-Path $ScriptDir "installer\windows\install.ps1") -Destination (Join-Path $StageDir "install.ps1") -Force
 Copy-Item -Path (Join-Path $ScriptDir "installer\windows\uninstall.ps1") -Destination (Join-Path $StageDir "uninstall.ps1") -Force
-Copy-Item -Path (Join-Path $ScriptDir "installer\windows\Install Lyrics NDI.bat") -Destination (Join-Path $StageDir "Install Lyrics NDI.bat") -Force
-Copy-Item -Path (Join-Path $ScriptDir "installer\windows\Uninstall Lyrics NDI.bat") -Destination (Join-Path $StageDir "Uninstall Lyrics NDI.bat") -Force
+Copy-Item -Path (Join-Path $ScriptDir "installer\windows\Install Beacon.bat") -Destination (Join-Path $StageDir "Install Beacon.bat") -Force
+Copy-Item -Path (Join-Path $ScriptDir "installer\windows\Uninstall Beacon.bat") -Destination (Join-Path $StageDir "Uninstall Beacon.bat") -Force
 
 $NdiDll = Join-Path $ScriptDir "assets\ndi\Processing.NDI.Lib.x64.dll"
 if (Test-Path $NdiDll) {
@@ -37,22 +38,20 @@ if (Test-Path $NdiDll) {
     Copy-Item -Path $NdiDll -Destination (Join-Path $DistWin "Processing.NDI.Lib.x64.dll") -Force
 }
 
-$ZipPath = Join-Path $DistWin "$AppName-$Version-windows-installer.zip"
+$ZipPath = Join-Path $DistWin "$DisplayName-$Version-windows-installer.zip"
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
 Write-Host "    Created standalone installer: $ZipPath" -ForegroundColor Green
 
-# Optional Inno Setup single-file .exe installer
 $Iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
 if (-not $Iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
     $Iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 }
 if ($Iscc) {
     Write-Host "==> Building Inno Setup .exe installer..." -ForegroundColor Cyan
-    & $Iscc "/DAppVersion=$Version" (Join-Path $ScriptDir "installer\windows\lyrics-ndi.iss")
+    & $Iscc "/DAppVersion=$Version" (Join-Path $ScriptDir "installer\windows\beacon.iss")
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed." }
 }
 
-# Optional WiX .msi installer
 $HasWix = $false
 try {
     cargo wix --version *> $null
@@ -67,8 +66,6 @@ if ($HasWix) {
             Copy-Item -Path $_.FullName -Destination $DistWin -Force
             Write-Host "    Copied MSI: $($_.Name)" -ForegroundColor Green
         }
-    } else {
-        Write-Warning "cargo wix failed (ensure WiX Toolset v3.14+ is on PATH). Standalone installer is ready in $DistWin."
     }
 }
 

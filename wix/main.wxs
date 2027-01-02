@@ -2,8 +2,8 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product
     Id="*"
-    Name="Lyrics NDI"
-    Manufacturer="Lyrics NDI"
+    Name="Beacon"
+    Manufacturer="Beacon"
     Version="$(var.Version)"
     Language="1033"
     Codepage="1252"
@@ -12,8 +12,8 @@
     <Package
       Id="*"
       Keywords="Installer"
-      Description="Lyrics NDI — Worship Lower Third Installer"
-      Manufacturer="Lyrics NDI"
+      Description="Beacon — Live Worship Lyrics &amp; Scripture Projection over NDI"
+      Manufacturer="Beacon"
       InstallerVersion="450"
       Platform="x64"
       Compressed="yes"
@@ -31,16 +31,16 @@
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
-        <Directory Id="APPLICATIONFOLDER" Name="Lyrics NDI">
+        <Directory Id="APPLICATIONFOLDER" Name="Beacon">
           <Component Id="MainExecutable" Guid="*">
             <File
-              Id="LyricsNdiExe"
-              Source="target\release\lyrics-ndi.exe"
+              Id="BeaconExe"
+              Source="target\release\beacon.exe"
               KeyPath="yes" />
           </Component>
           <Component Id="AppIconFile" Guid="*">
             <File
-              Id="LyricsNdiIco"
+              Id="BeaconIco"
               Source="assets\icon.ico"
               KeyPath="yes" />
           </Component>
@@ -48,19 +48,19 @@
       </Directory>
 
       <Directory Id="ProgramMenuFolder">
-        <Directory Id="ProgramMenuDir" Name="Lyrics NDI">
+        <Directory Id="ProgramMenuDir" Name="Beacon">
           <Component Id="StartMenuShortcut" Guid="A3C91D8E-54B2-4F7A-9C12-8E4B6D3A1F09">
             <Shortcut
               Id="ApplicationStartMenuShortcut"
-              Name="Lyrics NDI"
-              Description="Worship Lower Third — Lyrics NDI"
-              Target="[APPLICATIONFOLDER]lyrics-ndi.exe"
+              Name="Beacon"
+              Description="Beacon — Live Worship Lyrics &amp; Scripture Projection"
+              Target="[APPLICATIONFOLDER]beacon.exe"
               WorkingDirectory="APPLICATIONFOLDER"
               Icon="ProductIcon" />
             <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
             <RegistryValue
               Root="HKCU"
-              Key="Software\LyricsNDI"
+              Key="Software\Beacon"
               Name="StartMenuShortcut"
               Type="integer"
               Value="1"
@@ -73,14 +73,14 @@
         <Component Id="DesktopShortcut" Guid="D7E24B19-8A3F-4C6E-B501-2F9D4A7C6E18">
           <Shortcut
             Id="ApplicationDesktopShortcut"
-            Name="Lyrics NDI"
-            Description="Worship Lower Third — Lyrics NDI"
-            Target="[APPLICATIONFOLDER]lyrics-ndi.exe"
+            Name="Beacon"
+            Description="Beacon — Live Worship Lyrics &amp; Scripture Projection"
+            Target="[APPLICATIONFOLDER]beacon.exe"
             WorkingDirectory="APPLICATIONFOLDER"
             Icon="ProductIcon" />
           <RegistryValue
             Root="HKCU"
-            Key="Software\LyricsNDI"
+            Key="Software\Beacon"
             Name="DesktopShortcut"
             Type="integer"
             Value="1"
@@ -91,8 +91,8 @@
 
     <Feature
       Id="ProductFeature"
-      Title="Lyrics NDI"
-      Description="Installs the Lyrics NDI desktop application and shortcuts."
+      Title="Beacon"
+      Description="Installs the Beacon desktop application and shortcuts."
       Level="1">
       <ComponentRef Id="MainExecutable" />
       <ComponentRef Id="AppIconFile" />

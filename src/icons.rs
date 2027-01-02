@@ -250,7 +250,7 @@ pub fn icon_button(
         );
         ui.painter().galley(text_pos, galley, fg);
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Selectable tab/pill with a Hugeicon rendered beside the label.
@@ -265,7 +265,7 @@ pub fn icon_selectable(
     let pad = ui.spacing().button_padding;
     let font_id = egui::TextStyle::Button.resolve(ui.style());
     let fg = if selected {
-        ui.visuals().strong_text_color()
+        Color32::WHITE
     } else {
         ui.visuals().text_color()
     };
@@ -292,15 +292,14 @@ pub fn icon_selectable(
             Pos2::new(rect.left() + pad.x, rect.center().y - icon_sz * 0.5),
             Vec2::splat(icon_sz),
         );
-        paint_icon(ui.painter(), icon_rect, icon, visuals.text_color());
+        paint_icon(ui.painter(), icon_rect, icon, fg);
         let text_pos = Pos2::new(
             icon_rect.right() + gap,
             rect.center().y - galley.size().y * 0.5,
         );
-        ui.painter()
-            .galley(text_pos, galley, visuals.text_color());
+        ui.painter().galley(text_pos, galley, fg);
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Compact icon-only toggle button with a Hugeicon centered inside and a hover tooltip.
@@ -323,8 +322,14 @@ pub fn icon_toggle(
                 egui::StrokeKind::Middle,
             );
         }
+        let fg = if selected {
+            Color32::WHITE
+        } else {
+            visuals.text_color()
+        };
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
-        paint_icon(ui.painter(), icon_rect, icon, visuals.text_color());
+        paint_icon(ui.painter(), icon_rect, icon, fg);
     }
-    resp.on_hover_text(tooltip)
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
 }

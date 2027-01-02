@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Beacon
+GenericName=Live Worship & Scripture Projection
+Comment=Live worship lyrics and offline word-based scripture release over NDI
+Exec=beacon
+Icon=beacon
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=Beacon

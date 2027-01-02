@@ -1,4 +1,4 @@
-use lyrics_ndi::sorter::{Card, SortSettings, sort_lyrics};
+use beacon::sorter::{Card, SortSettings, sort_lyrics};
 
 #[test]
 fn messy_fixture_produces_exact_cards() {

@@ -1,9 +1,15 @@
+pub mod audio;
+pub mod bible;
+pub mod config;
 pub mod exporter;
 pub mod fonts;
 pub mod icons;
 pub mod ndi;
+pub mod queue;
 pub mod renderer;
+pub mod scripture;
 pub mod search;
 pub mod sorter;
 pub mod style;
 pub mod ui;
+pub mod worship;

@@ -10,7 +10,7 @@ use libloading::Library;
 use crate::renderer::{FRAME_HEIGHT, FRAME_WIDTH, FrameRenderer, RenderSettings};
 use crate::sorter::StyledCard;
 
-pub const DEFAULT_SENDER_NAME: &str = "Worship Lower Third";
+pub const DEFAULT_SENDER_NAME: &str = "Beacon Output";
 pub const DEFAULT_SENDER_GROUP: &str = "Public";
 
 const NDI_FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
@@ -494,6 +494,30 @@ pub struct NdiSender {
 
 impl NdiSender {
     pub fn start(initial_settings: RenderSettings) -> Self {
+        Self::start_with_name(DEFAULT_SENDER_NAME, DEFAULT_SENDER_GROUP, initial_settings)
+    }
+
+    pub fn start_with_name(
+        sender_name: impl Into<String>,
+        group: impl Into<String>,
+        initial_settings: RenderSettings,
+    ) -> Self {
+        let sender_name = {
+            let s = sender_name.into();
+            if s.trim().is_empty() {
+                DEFAULT_SENDER_NAME.to_string()
+            } else {
+                s.trim().to_string()
+            }
+        };
+        let group = {
+            let g = group.into();
+            if g.trim().is_empty() {
+                DEFAULT_SENDER_GROUP.to_string()
+            } else {
+                g.trim().to_string()
+            }
+        };
         let shared = Arc::new((
             Mutex::new(SharedState {
                 card: None,
@@ -513,9 +537,13 @@ impl NdiSender {
 
                 let shared_bg = Arc::clone(&shared);
                 let tally_bg = Arc::clone(&tally_live);
+                let name_bg = sender_name.clone();
+                let group_bg = group.clone();
                 let handle = match thread::Builder::new()
                     .name("ndi-sender".into())
-                    .spawn(move || run_sender_loop(api, shared_bg, tally_bg, ready_tx))
+                    .spawn(move || {
+                        run_sender_loop(api, name_bg, group_bg, shared_bg, tally_bg, ready_tx)
+                    })
                 {
                     Ok(h) => h,
                     Err(e) => {
@@ -537,9 +565,9 @@ impl NdiSender {
                     Ok(Ok(advertised_name)) => {
                         let status = NdiStatus::Active {
                             library_path,
-                            sender_name: DEFAULT_SENDER_NAME.to_string(),
+                            sender_name,
                             advertised_name,
-                            group: DEFAULT_SENDER_GROUP.to_string(),
+                            group,
                             version,
                         };
                         eprintln!("[ndi] {}", status.summary());
@@ -634,6 +662,8 @@ impl Drop for NdiSender {
 
 fn run_sender_loop(
     api: NdiApi,
+    sender_name: String,
+    sender_group: String,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
     tally_live: Arc<AtomicBool>,
     ready_tx: mpsc::SyncSender<Result<String, String>>,
@@ -645,8 +675,8 @@ fn run_sender_loop(
         return;
     }
 
-    let name_c = CString::new(DEFAULT_SENDER_NAME).expect("valid sender name");
-    let group_c = CString::new(DEFAULT_SENDER_GROUP).expect("valid group name");
+    let name_c = CString::new(sender_name.as_str()).unwrap_or_else(|_| CString::new(DEFAULT_SENDER_NAME).unwrap());
+    let group_c = CString::new(sender_group.as_str()).unwrap_or_else(|_| CString::new(DEFAULT_SENDER_GROUP).unwrap());
 
     let send_cfg = NdiSendCreate {
         p_ndi_name: name_c.as_ptr(),
@@ -680,7 +710,7 @@ fn run_sender_loop(
                 )
             }
         })
-        .unwrap_or_else(|| DEFAULT_SENDER_NAME.to_string());
+        .unwrap_or_else(|| sender_name.clone());
 
     let _ = ready_tx.send(Ok(advertised_name));
 

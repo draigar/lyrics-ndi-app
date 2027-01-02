@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_lyrics-ndi")
+    env!("CARGO_BIN_EXE_beacon")
 }
 
 #[test]

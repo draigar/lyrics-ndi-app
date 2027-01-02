@@ -5,16 +5,16 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
-use lyrics_ndi::exporter;
-use lyrics_ndi::ndi::{DEFAULT_SENDER_GROUP, DEFAULT_SENDER_NAME, NdiApi, NdiSender, NdiStatus};
-use lyrics_ndi::renderer::{FrameRenderer, RenderSettings};
-use lyrics_ndi::sorter::{Card, SortSettings, StyledCard, sort_lyrics};
-use lyrics_ndi::ui;
+use beacon::exporter;
+use beacon::ndi::{DEFAULT_SENDER_GROUP, DEFAULT_SENDER_NAME, NdiApi, NdiSender, NdiStatus};
+use beacon::renderer::{FrameRenderer, RenderSettings};
+use beacon::sorter::{Card, SortSettings, StyledCard, sort_lyrics};
+use beacon::ui;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "lyrics-ndi",
-    about = "Sort worship lyrics into two-line lower-third cards and send over NDI"
+    name = "beacon",
+    about = "Beacon — Live worship lyrics & word-based scripture projection over NDI"
 )]
 struct Cli {
     #[command(subcommand)]

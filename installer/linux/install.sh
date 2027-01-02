@@ -13,20 +13,20 @@ else
   APP_DIR="${HOME}/.local/share/applications"
 fi
 
-if [[ ! -f "${SCRIPT_DIR}/lyrics-ndi" ]]; then
-  echo "Error: lyrics-ndi binary not found next to install.sh" >&2
+if [[ ! -f "${SCRIPT_DIR}/beacon" ]]; then
+  echo "Error: beacon binary not found next to install.sh" >&2
   exit 1
 fi
 
 mkdir -p "$BIN_DIR" "$ICON_DIR" "$APP_DIR"
-install -m 755 "${SCRIPT_DIR}/lyrics-ndi" "${BIN_DIR}/lyrics-ndi"
+install -m 755 "${SCRIPT_DIR}/beacon" "${BIN_DIR}/beacon"
 
 if [[ -f "${SCRIPT_DIR}/icon.png" ]]; then
-  install -m 644 "${SCRIPT_DIR}/icon.png" "${ICON_DIR}/lyrics-ndi.png"
+  install -m 644 "${SCRIPT_DIR}/icon.png" "${ICON_DIR}/beacon.png"
 fi
 
-sed "s|^Exec=.*|Exec=${BIN_DIR}/lyrics-ndi|" "${SCRIPT_DIR}/lyrics-ndi.desktop" > "${APP_DIR}/lyrics-ndi.desktop"
-chmod 644 "${APP_DIR}/lyrics-ndi.desktop"
+sed "s|^Exec=.*|Exec=${BIN_DIR}/beacon|" "${SCRIPT_DIR}/beacon.desktop" > "${APP_DIR}/beacon.desktop"
+chmod 644 "${APP_DIR}/beacon.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
@@ -35,7 +35,7 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "$(dirname "$(dirname "$(dirname "$ICON_DIR")")")" >/dev/null 2>&1 || true
 fi
 
-echo "Installed Lyrics NDI:"
-echo "  Binary:  ${BIN_DIR}/lyrics-ndi"
-echo "  Desktop: ${APP_DIR}/lyrics-ndi.desktop"
-echo "  Icon:    ${ICON_DIR}/lyrics-ndi.png"
+echo "Installed Beacon:"
+echo "  Binary:  ${BIN_DIR}/beacon"
+echo "  Desktop: ${APP_DIR}/beacon.desktop"
+echo "  Icon:    ${ICON_DIR}/beacon.png"

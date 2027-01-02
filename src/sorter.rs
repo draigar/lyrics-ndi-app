@@ -42,11 +42,13 @@ pub struct Card {
     pub lines: Vec<String>,
 }
 
-/// A renderable lower-third card paired with per-character visual styles for each line.
+/// A renderable projection card paired with per-character visual styles and an optional
+/// scripture citation header/badge (never overloaded into `Card.label`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledCard {
     pub card: Card,
     pub line_styles: Vec<Vec<CharStyle>>,
+    pub citation: Option<String>,
 }
 
 impl StyledCard {
@@ -56,7 +58,23 @@ impl StyledCard {
             .iter()
             .map(|l| vec![CharStyle::normal(); l.chars().count()])
             .collect();
-        Self { card, line_styles }
+        Self {
+            card,
+            line_styles,
+            citation: None,
+        }
+    }
+
+    pub fn scripture(lines: Vec<String>, citation: String, label: Option<String>) -> Self {
+        let line_styles = lines
+            .iter()
+            .map(|l| vec![CharStyle::normal(); l.chars().count()])
+            .collect();
+        Self {
+            card: Card { label, lines },
+            line_styles,
+            citation: Some(citation),
+        }
     }
 }
 
@@ -842,6 +860,7 @@ where
                     lines: chunk.iter().map(|(t, _)| t.clone()).collect(),
                 },
                 line_styles: chunk.iter().map(|(_, s)| s.clone()).collect(),
+                citation: None,
             })
             .collect();
 

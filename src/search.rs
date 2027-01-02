@@ -6,6 +6,29 @@ use serde::Deserialize;
 
 static LRC_TIMESTAMP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*)+").unwrap());
+static NON_SPEECH_MARKER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)\[[^\]]*\]|\([^)]*\)|\*[^*]*\*").unwrap());
+
+const HALLUCINATION_PHRASES: &[&str] = &[
+    "thank you",
+    "thank you very much",
+    "thank you so much",
+    "thanks for watching",
+    "thanks for listening",
+    "please subscribe",
+    "see you next time",
+    "bye",
+    "bye bye",
+    "goodbye",
+    "you",
+    "music",
+    "singing",
+    "applause",
+    "laughter",
+    "silence",
+    "blank audio",
+    "subtitles by",
+];
 
 #[derive(Debug, Clone)]
 pub struct SongMatch {
@@ -78,7 +101,7 @@ fn percent_encode_segment(s: &str) -> String {
 /// falling back to `api.lyrics.ovh` when LRCLIB yields no usable lyrics.
 pub fn search_songs(query: &str, artist: &str, title: &str) -> Result<Vec<SongMatch>, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent("lyrics-ndi/0.1.0 (https://github.com/local/lyrics-ndi)")
+        .user_agent("beacon/0.2.0 (https://github.com/local/beacon)")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -217,6 +240,152 @@ pub fn search_songs(query: &str, artist: &str, title: &str) -> Result<Vec<SongMa
     }
 }
 
+/// Live-mode transcript cleaner for Scripture listening and Worship Follow Singers.
+/// Unlike `clean_transcript_for_search`, this preserves short Bible references (e.g. `"Ps 23 1"`,
+/// `"Job 1 1"`) and retains up to 28 trailing words for fuller quote alignment.
+pub fn clean_transcript_for_live(raw: &str) -> Option<String> {
+    let stripped = NON_SPEECH_MARKER_RE.replace_all(raw, " ");
+    let normalized_apos = stripped.replace(['’', '‘'], "'");
+
+    let mut words: Vec<String> = Vec::new();
+    for token in normalized_apos.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != ':' && c != '-');
+        if trimmed.is_empty() {
+            continue;
+        }
+        words.push(trimmed.to_string());
+    }
+
+    if words.len() < 2 {
+        return None;
+    }
+
+    let joined = words.join(" ");
+    let alnum_count = joined.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 4 {
+        return None;
+    }
+
+    let lower = joined.to_lowercase();
+    if HALLUCINATION_PHRASES.iter().any(|&p| lower == p) {
+        return None;
+    }
+
+    let first_lower = words[0].to_lowercase();
+    if words.iter().all(|w| w.to_lowercase() == first_lower) {
+        return None;
+    }
+
+    let tail_words = if words.len() > 28 {
+        &words[words.len() - 28..]
+    } else {
+        &words[..]
+    };
+
+    Some(tail_words.join(" "))
+}
+
+/// Normalize and clean an offline speech-to-text transcript for lyrics web search.
+/// Returns `None` if the text is empty, non-speech markers, or a common silence hallucination.
+pub fn clean_transcript_for_search(raw: &str) -> Option<String> {
+    let stripped = NON_SPEECH_MARKER_RE.replace_all(raw, " ");
+    let normalized_apos = stripped.replace(['’', '‘'], "'");
+
+    let mut words: Vec<String> = Vec::new();
+    for token in normalized_apos.split_whitespace() {
+        let trimmed = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        if trimmed.is_empty() {
+            continue;
+        }
+        words.push(trimmed.to_string());
+    }
+
+    if words.len() < 2 {
+        return None;
+    }
+
+    let joined = words.join(" ");
+    let alnum_count = joined.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 7 {
+        return None;
+    }
+
+    let lower = joined.to_lowercase();
+    if HALLUCINATION_PHRASES.iter().any(|&p| lower == p) {
+        return None;
+    }
+
+    // Reject degenerate repetitions like "you you you" or "la la la".
+    let first_lower = words[0].to_lowercase();
+    if words.iter().all(|w| w.to_lowercase() == first_lower) {
+        return None;
+    }
+
+    // Keep at most the most recent 10 words so long utterances stay searchable.
+    let tail_words = if words.len() > 10 {
+        &words[words.len() - 10..]
+    } else {
+        &words[..]
+    };
+
+    Some(tail_words.join(" "))
+}
+
+/// Derive 1–2 search queries from a cleaned transcript snippet.
+pub fn build_transcript_queries(cleaned: &str) -> Vec<String> {
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+
+    let mut queries = vec![words.join(" ")];
+    if words.len() >= 6 {
+        let tail_phrase = words[words.len() - 4..].join(" ");
+        if tail_phrase != queries[0] {
+            queries.push(tail_phrase);
+        }
+    }
+    queries
+}
+
+/// Search songs from a cleaned speech transcript, trying full phrase then shorter tail phrase.
+pub fn search_from_transcript(cleaned_transcript: &str) -> Result<Vec<SongMatch>, String> {
+    let queries = build_transcript_queries(cleaned_transcript);
+    if queries.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut combined: Vec<SongMatch> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut last_err: Option<String> = None;
+
+    for q in &queries {
+        match search_songs(q, "", "") {
+            Ok(matches) => {
+                for m in matches {
+                    let key = (m.title.to_lowercase(), m.artist.to_lowercase());
+                    if seen.insert(key) {
+                        combined.push(m);
+                    }
+                }
+                if !combined.is_empty() {
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+
+    if combined.is_empty()
+        && let Some(err) = last_err
+    {
+        return Err(err);
+    }
+    Ok(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +404,30 @@ mod tests {
         assert_eq!(
             percent_encode_segment("Chris Tomlin & Co."),
             "Chris%20Tomlin%20%26%20Co."
+        );
+    }
+
+    #[test]
+    fn clean_transcript_filters_noise_and_hallucinations() {
+        assert_eq!(clean_transcript_for_search("[MUSIC]"), None);
+        assert_eq!(clean_transcript_for_search("  Thank you. "), None);
+        assert_eq!(clean_transcript_for_search("you you you"), None);
+        assert_eq!(clean_transcript_for_search("Amen"), None);
+        assert_eq!(
+            clean_transcript_for_search("[SINGING] How great is our God!"),
+            Some("How great is our God".to_string())
+        );
+    }
+
+    #[test]
+    fn build_transcript_queries_adds_tail_fallback_for_long_phrases() {
+        let q = build_transcript_queries("the splendor of the king clothed in majesty");
+        assert_eq!(
+            q,
+            vec![
+                "the splendor of the king clothed in majesty".to_string(),
+                "king clothed in majesty".to_string(),
+            ]
         );
     }
 }

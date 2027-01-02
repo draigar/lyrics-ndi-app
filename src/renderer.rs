@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fontdue::{Font, FontSettings, Metrics};
+use serde::{Deserialize, Serialize};
 
 use crate::fonts::{FontCatalog, FontFaceData};
 use crate::sorter::{Card, StyledCard, wrap_styled_line_with_fit};
@@ -12,25 +13,63 @@ pub const FRAME_HEIGHT: usize = 1080;
 
 pub const MIN_FONT_SIZE: f32 = 12.0;
 pub const MAX_FONT_SIZE: f32 = 120.0;
-pub const AUTO_CARD_MIN_SIZE: f32 = 24.0;
-pub const AUTO_CARD_MAX_SIZE: f32 = 76.0;
-pub const UNIFORM_SONG_MIN_SIZE: f32 = 24.0;
-pub const UNIFORM_SONG_MAX_SIZE: f32 = 68.0;
+pub const LOWER_THIRD_MIN_FLOOR: f32 = 26.0;
+pub const LOWER_THIRD_MAX_SIZE: f32 = 68.0;
+pub const FULL_VIEW_MIN_FLOOR: f32 = 36.0;
+pub const FULL_VIEW_MAX_SIZE: f32 = 92.0;
+pub const AUTO_CARD_MIN_SIZE: f32 = LOWER_THIRD_MIN_FLOOR;
+pub const AUTO_CARD_MAX_SIZE: f32 = LOWER_THIRD_MAX_SIZE;
+pub const UNIFORM_SONG_MIN_SIZE: f32 = LOWER_THIRD_MIN_FLOOR;
+pub const UNIFORM_SONG_MAX_SIZE: f32 = LOWER_THIRD_MAX_SIZE;
+
+pub const FULL_VIEW_SAFE_WIDTH_PCT: f32 = 82.0;
+pub const FULL_VIEW_SAFE_HEIGHT_PCT: f32 = 76.0;
+
+/// Projection layout mode, configured independently for Worship and Scripture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DisplayLayout {
+    #[default]
+    LowerThird,
+    FullView,
+}
+
+impl DisplayLayout {
+    pub fn min_floor(self) -> f32 {
+        match self {
+            Self::LowerThird => LOWER_THIRD_MIN_FLOOR,
+            Self::FullView => FULL_VIEW_MIN_FLOOR,
+        }
+    }
+
+    pub fn max_auto_size(self) -> f32 {
+        match self {
+            Self::LowerThird => LOWER_THIRD_MAX_SIZE,
+            Self::FullView => FULL_VIEW_MAX_SIZE,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LowerThird => "Lower Third",
+            Self::FullView => "Full View",
+        }
+    }
+}
 
 /// Background mode for the 1920x1080 NDI BGRA frame, switchable live at runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum BackgroundMode {
     /// Full 1920x1080 transparent `(0, 0, 0, 0)` everywhere, glyphs only.
     #[default]
     Alpha,
     /// Pure magenta `#FF00FF` opaque background for chroma keying.
     Chroma,
-    /// Transparent frame with a solid/translucent lower-third box behind the active card.
+    /// Transparent frame with a solid/translucent box behind the active card.
     Solid { color: [u8; 3], opacity: f32 },
 }
 
-/// Horizontal alignment for lower-third text inside the 1920x1080 frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Horizontal alignment for text inside the 1920x1080 frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TextAlign {
     #[default]
     Left,
@@ -39,8 +78,10 @@ pub enum TextAlign {
 }
 
 /// Visual configuration for rendering a `Card` / `StyledCard` into a 1920x1080 BGRA frame.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RenderSettings {
+    pub layout: DisplayLayout,
     pub background: BackgroundMode,
     pub margin_left: u32,
     pub margin_bottom: u32,
@@ -55,6 +96,7 @@ pub struct RenderSettings {
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
+            layout: DisplayLayout::LowerThird,
             background: BackgroundMode::Alpha,
             margin_left: 96,
             margin_bottom: 72,
@@ -167,21 +209,49 @@ impl FrameRenderer {
     }
 
     /// Compute the effective maximum text line width in pixels for the 1920px frame,
-    /// respecting both `max_width_pct` and horizontal margins for Left/Right alignment.
+    /// respecting `DisplayLayout`, `max_width_pct`, and horizontal margins for Left/Right alignment.
     pub fn effective_max_width_px(settings: &RenderSettings) -> i32 {
-        let pct_w = ((FRAME_WIDTH as f32) * (settings.max_width_pct.clamp(20.0, 100.0) / 100.0))
-            .round() as i32;
-        match settings.align {
-            TextAlign::Left => {
-                let left = (settings.margin_left as i32).clamp(0, FRAME_WIDTH as i32 - 200);
-                pct_w.min(FRAME_WIDTH as i32 - left).max(200)
+        match settings.layout {
+            DisplayLayout::FullView => {
+                let pct = settings.max_width_pct.clamp(30.0, FULL_VIEW_SAFE_WIDTH_PCT + 6.0);
+                ((FRAME_WIDTH as f32) * (pct / 100.0)).round() as i32
             }
-            TextAlign::Center => pct_w.min(FRAME_WIDTH as i32).max(200),
-            TextAlign::Right => {
-                let right =
-                    (FRAME_WIDTH as i32 - settings.margin_left as i32).clamp(200, FRAME_WIDTH as i32);
-                pct_w.min(right).max(200)
+            DisplayLayout::LowerThird => {
+                let pct_w = ((FRAME_WIDTH as f32)
+                    * (settings.max_width_pct.clamp(20.0, 100.0) / 100.0))
+                    .round() as i32;
+                match settings.align {
+                    TextAlign::Left => {
+                        let left =
+                            (settings.margin_left as i32).clamp(0, FRAME_WIDTH as i32 - 200);
+                        pct_w.min(FRAME_WIDTH as i32 - left).max(200)
+                    }
+                    TextAlign::Center => pct_w.min(FRAME_WIDTH as i32).max(200),
+                    TextAlign::Right => {
+                        let right = (FRAME_WIDTH as i32 - settings.margin_left as i32)
+                            .clamp(200, FRAME_WIDTH as i32);
+                        pct_w.min(right).max(200)
+                    }
+                }
             }
+        }
+    }
+
+    /// Maximum content height in pixels allowed for text + optional citation badge.
+    pub fn effective_max_height_px(settings: &RenderSettings) -> f32 {
+        match settings.layout {
+            DisplayLayout::LowerThird => {
+                (FRAME_HEIGHT as f32 - settings.margin_bottom as f32 - 48.0).clamp(130.0, 160.0)
+            }
+            DisplayLayout::FullView => (FRAME_HEIGHT as f32) * (FULL_VIEW_SAFE_HEIGHT_PCT / 100.0),
+        }
+    }
+
+    /// Compute the citation header font size proportional to the body font size.
+    pub fn citation_font_size(body_font_size: f32, layout: DisplayLayout) -> f32 {
+        match layout {
+            DisplayLayout::LowerThird => (body_font_size * 0.56).clamp(18.0, 34.0),
+            DisplayLayout::FullView => (body_font_size * 0.52).clamp(24.0, 44.0),
         }
     }
 
@@ -207,14 +277,17 @@ impl FrameRenderer {
         settings: &RenderSettings,
     ) -> f32 {
         self.set_font_family(&settings.font_family);
+        let min_floor = settings.layout.min_floor();
+        let max_auto = settings.layout.max_auto_size();
         match settings.sizing_mode {
             SizingMode::Custom => settings.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             SizingMode::AutoCard => self.fit_font_size_for_lines(
                 &card.card.lines,
                 &card.line_styles,
+                card.citation.is_some(),
                 settings,
-                AUTO_CARD_MIN_SIZE,
-                AUTO_CARD_MAX_SIZE,
+                min_floor,
+                max_auto,
             ),
             SizingMode::UniformSong => settings.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
         }
@@ -228,27 +301,78 @@ impl FrameRenderer {
         settings: &RenderSettings,
     ) -> f32 {
         self.set_font_family(&settings.font_family);
+        let min_floor = settings.layout.min_floor();
+        let max_auto = settings.layout.max_auto_size();
         if cards.is_empty() {
-            return UNIFORM_SONG_MAX_SIZE;
+            return max_auto;
         }
-        let mut best = UNIFORM_SONG_MAX_SIZE;
+        let mut best = max_auto;
         for card in cards {
             let card_fit = self.fit_font_size_for_lines(
                 &card.card.lines,
                 &card.line_styles,
+                card.citation.is_some(),
                 settings,
-                UNIFORM_SONG_MIN_SIZE,
-                UNIFORM_SONG_MAX_SIZE,
+                min_floor,
+                max_auto,
             );
             best = best.min(card_fit);
         }
         best
     }
 
+    /// Check whether `card` fits cleanly inside `settings.layout`'s safe box at `min_floor`.
+    pub fn fits_at_min_floor(&mut self, card: &StyledCard, settings: &RenderSettings) -> bool {
+        self.set_font_family(&settings.font_family);
+        let min_floor = settings.layout.min_floor();
+        self.block_fits_at_size(
+            &card.card.lines,
+            &card.line_styles,
+            card.citation.is_some(),
+            settings,
+            min_floor,
+        )
+    }
+
+    fn block_fits_at_size(
+        &mut self,
+        lines: &[String],
+        line_styles: &[Vec<CharStyle>],
+        has_citation: bool,
+        settings: &RenderSettings,
+        font_size: f32,
+    ) -> bool {
+        let max_w = Self::effective_max_width_px(settings) as f32;
+        let max_h = Self::effective_max_height_px(settings);
+
+        let mut wrapped_count = 0usize;
+        for (idx, line) in lines.iter().enumerate() {
+            let styles = line_styles.get(idx).map_or(&[][..], Vec::as_slice);
+            let wrapped = wrap_styled_line_with_fit(line, styles, |cand, cand_styles| {
+                self.measure_styled_line_width(cand, cand_styles, font_size) <= max_w
+            });
+            for (wline, wstyles) in &wrapped {
+                if self.measure_styled_line_width(wline, wstyles, font_size) > max_w {
+                    return false;
+                }
+            }
+            wrapped_count += wrapped.len();
+        }
+        let body_h = (wrapped_count.max(1) as f32) * (font_size * 1.28);
+        let cit_h = if has_citation {
+            let csz = Self::citation_font_size(font_size, settings.layout);
+            csz * 1.25 + (font_size * 0.35).max(12.0)
+        } else {
+            0.0
+        };
+        body_h + cit_h <= max_h
+    }
+
     fn fit_font_size_for_lines(
         &mut self,
         lines: &[String],
         line_styles: &[Vec<CharStyle>],
+        has_citation: bool,
         settings: &RenderSettings,
         min_px: f32,
         max_px: f32,
@@ -256,21 +380,13 @@ impl FrameRenderer {
         if lines.is_empty() {
             return max_px;
         }
-        let max_w = Self::effective_max_width_px(settings) as f32;
-        let max_h = (FRAME_HEIGHT as f32 - settings.margin_bottom as f32 - 48.0).clamp(160.0, 360.0);
-
         let mut lo = min_px;
         let mut hi = max_px;
         let mut best = min_px;
 
         for _ in 0..14 {
             let mid = ((lo + hi) * 0.5).floor();
-            let total_h = (lines.len() as f32) * (mid * 1.28);
-            let fits_width = lines.iter().enumerate().all(|(idx, line)| {
-                let styles = line_styles.get(idx).map_or(&[][..], Vec::as_slice);
-                self.measure_styled_line_width(line, styles, mid) <= max_w
-            });
-            if fits_width && total_h <= max_h {
+            if self.block_fits_at_size(lines, line_styles, has_citation, settings, mid) {
                 best = mid;
                 lo = mid + 1.0;
             } else {
@@ -363,7 +479,7 @@ impl FrameRenderer {
             return;
         }
 
-        // Measure line widths to place aligned text and optional Solid backing box.
+        // Measure line widths to place aligned text, optional citation header, and optional Solid box.
         let line_widths: Vec<i32> = lines
             .iter()
             .map(|(text, styles)| {
@@ -371,24 +487,100 @@ impl FrameRenderer {
                     .ceil() as i32
             })
             .collect();
-        let max_line_w = line_widths.iter().copied().max().unwrap_or(0);
+        let mut max_line_w = line_widths.iter().copied().max().unwrap_or(0);
+
+        let citation_text = card
+            .citation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let citation_size = citation_text
+            .map(|_| Self::citation_font_size(font_size, settings.layout))
+            .unwrap_or(0.0);
+        let citation_gap = if citation_text.is_some() {
+            (font_size * 0.35).round().max(12.0) as i32
+        } else {
+            0
+        };
+        let citation_styles: Vec<CharStyle> = citation_text
+            .map(|s| {
+                vec![
+                    CharStyle {
+                        bold: true,
+                        ..CharStyle::normal()
+                    };
+                    s.chars().count()
+                ]
+            })
+            .unwrap_or_default();
+        let citation_w = citation_text
+            .map(|s| {
+                self.measure_styled_line_width(s, &citation_styles, citation_size)
+                    .ceil() as i32
+            })
+            .unwrap_or(0);
+        max_line_w = max_line_w.max(citation_w);
 
         let ascent = self.font_ascent(font_size);
         let descent = self.font_descent(font_size);
+        let cit_ascent = if citation_text.is_some() {
+            self.font_ascent(citation_size)
+        } else {
+            0
+        };
+        let cit_descent = if citation_text.is_some() {
+            self.font_descent(citation_size)
+        } else {
+            0
+        };
+        let cit_block_h = if citation_text.is_some() {
+            cit_ascent + cit_descent + citation_gap
+        } else {
+            0
+        };
         let num_lines = lines.len() as i32;
+        let body_block_h = (num_lines - 1) * line_height + ascent + descent;
+        let total_block_h = cit_block_h + body_block_h;
 
-        // Bottom-most baseline sits above `margin_bottom` and descent.
-        let bottom_y = FRAME_HEIGHT as i32 - settings.margin_bottom as i32;
-        let last_baseline = bottom_y - descent;
-        let first_baseline = last_baseline - (num_lines - 1) * line_height;
-        let left_x = (settings.margin_left as i32).clamp(0, FRAME_WIDTH as i32 - 200);
-        let right_x =
-            (FRAME_WIDTH as i32 - settings.margin_left as i32).clamp(200, FRAME_WIDTH as i32);
         let center_x = FRAME_WIDTH as i32 / 2;
+        let safe_w = Self::effective_max_width_px(settings);
+        let (left_x, right_x) = match settings.layout {
+            DisplayLayout::LowerThird => (
+                (settings.margin_left as i32).clamp(0, FRAME_WIDTH as i32 - 200),
+                (FRAME_WIDTH as i32 - settings.margin_left as i32).clamp(200, FRAME_WIDTH as i32),
+            ),
+            DisplayLayout::FullView => {
+                let lx = (center_x - safe_w / 2).max(48);
+                let rx = (center_x + safe_w / 2).min(FRAME_WIDTH as i32 - 48);
+                (lx, rx)
+            }
+        };
+
+        let (block_top_y, first_baseline, bottom_y) = match settings.layout {
+            DisplayLayout::LowerThird => {
+                let bottom = FRAME_HEIGHT as i32 - settings.margin_bottom as i32;
+                let last_base = bottom - descent;
+                let first_base = last_base - (num_lines - 1) * line_height;
+                let top = first_base - ascent - cit_block_h;
+                (top, first_base, bottom)
+            }
+            DisplayLayout::FullView => {
+                let top = ((FRAME_HEIGHT as i32) - total_block_h) / 2;
+                let first_base = top + cit_block_h + ascent;
+                let bottom = top + total_block_h;
+                (top, first_base, bottom)
+            }
+        };
 
         if let BackgroundMode::Solid { color, opacity } = settings.background {
-            let pad_x = 24;
-            let pad_y = 16;
+            let pad_x = match settings.layout {
+                DisplayLayout::LowerThird => 28,
+                DisplayLayout::FullView => 56,
+            };
+            let pad_y = match settings.layout {
+                DisplayLayout::LowerThird => 18,
+                DisplayLayout::FullView => 40,
+            };
             let (raw_x0, raw_x1) = match settings.align {
                 TextAlign::Left => (left_x - pad_x, left_x + max_line_w + pad_x),
                 TextAlign::Center => (
@@ -398,11 +590,36 @@ impl FrameRenderer {
                 TextAlign::Right => (right_x - max_line_w - pad_x, right_x + pad_x),
             };
             let box_x0 = raw_x0.max(0);
-            let box_y0 = (first_baseline - ascent - pad_y).max(0);
+            let box_y0 = (block_top_y - pad_y).max(0);
             let box_x1 = raw_x1.min(FRAME_WIDTH as i32);
             let box_y1 = (bottom_y + pad_y).min(FRAME_HEIGHT as i32);
             let box_alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
             fill_rect_straight(buf, box_x0, box_y0, box_x1, box_y1, color, box_alpha);
+        }
+
+        // Draw optional scripture citation header above the text lines.
+        if let Some(cit) = citation_text {
+            let cit_baseline = block_top_y + cit_ascent;
+            let cit_x = match settings.align {
+                TextAlign::Left => left_x,
+                TextAlign::Center => center_x - citation_w / 2,
+                TextAlign::Right => right_x - citation_w,
+            };
+            let cit_color = [
+                ((settings.text_color[0] as u16 * 3 + 120) / 4).min(255) as u8,
+                ((settings.text_color[1] as u16 * 3 + 190) / 4).min(255) as u8,
+                255,
+            ];
+            self.draw_styled_line(
+                buf,
+                cit,
+                &citation_styles,
+                cit_x,
+                cit_baseline,
+                citation_size,
+                cit_ascent,
+                cit_color,
+            );
         }
 
         // Rasterize each line's glyphs and decorations.
@@ -1036,7 +1253,11 @@ mod tests {
         });
         let long = StyledCard::plain(Card {
             label: None,
-            lines: vec!["How great is our God sing with me how great is our God all will see".into()],
+            lines: vec![
+                "How great is our God sing with me how great is our God all will see how great is our God"
+                    .into(),
+                "The splendor of the King clothed in majesty let all the earth rejoice and sing His praises".into(),
+            ],
         });
         let auto_settings = RenderSettings {
             sizing_mode: SizingMode::AutoCard,
@@ -1072,9 +1293,48 @@ mod tests {
                 };
                 text.len()
             ]],
+            citation: None,
         };
         let mut buf = Vec::new();
         renderer.render_styled_card(Some(&card), &RenderSettings::default(), &mut buf);
         assert!(buf.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+    }
+
+    #[test]
+    fn full_view_centers_vertically_and_renders_citation_and_enforces_floor() {
+        let mut renderer = FrameRenderer::new();
+        if renderer.regular.is_none() {
+            return;
+        }
+        let card = StyledCard::scripture(
+            vec!["For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.".into()],
+            "John 3:16 · KJV".into(),
+            None,
+        );
+        let full_settings = RenderSettings {
+            layout: DisplayLayout::FullView,
+            sizing_mode: SizingMode::AutoCard,
+            align: TextAlign::Center,
+            ..Default::default()
+        };
+        let sz = renderer.resolve_font_size_for_card(&card, &full_settings);
+        assert!(sz >= FULL_VIEW_MIN_FLOOR && sz <= FULL_VIEW_MAX_SIZE);
+
+        let mut buf = Vec::new();
+        renderer.render_styled_card(Some(&card), &full_settings, &mut buf);
+        let mut min_y = FRAME_HEIGHT;
+        let mut max_y = 0usize;
+        for y in 0..FRAME_HEIGHT {
+            let row = y * FRAME_WIDTH * 4;
+            for x in 0..FRAME_WIDTH {
+                if buf[row + x * 4 + 3] > 0 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(min_y < max_y);
+        let cy = (min_y + max_y) as f32 * 0.5;
+        assert!((cy - FRAME_HEIGHT as f32 * 0.5).abs() < 60.0, "cy={cy}");
     }
 }
